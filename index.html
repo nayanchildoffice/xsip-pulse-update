@@ -1027,6 +1027,14 @@ function handleFile(file){
       const grid = XLSX.utils.sheet_to_json(ws, {header:1, raw:true, defval:""});
       let hi = grid.findIndex(r => r.some(c => String(c).trim() !== ""));
       if (hi < 0) throw new Error("The file is empty.");
+      /* Reports often start with title rows (company name, date range, "printed on").
+         Use the row within the first 30 that matches the most known column names. */
+      const both = Object.assign({}, headerMapFor(SRC_CFG.nse.cols), headerMapFor(SRC_CFG.iw.cols));
+      let best = 0; const first = hi;
+      for (let i = first; i < Math.min(grid.length, first + 30); i++){
+        const hits = new Set(grid[i].map(c => both[norm(c)]).filter(Boolean)).size;
+        if (hits > best){ best = hits; if (hits >= 2) hi = i; }
+      }
       const map = {};
       grid[hi].forEach((h, i) => { const k = HEADER_MAP[norm(h)]; if (k && !(k in map)) map[k] = i; });
       const found = Object.keys(map), missing = COLS.filter(c => !(c.k in map)).map(c => c.l);
