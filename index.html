@@ -66,6 +66,9 @@ button,input,select,textarea{font:inherit;color:inherit}
 .mi:hover{background:var(--soft)}
 .mi[aria-current="page"]{font-weight:600;box-shadow:inset 3px 0 0 var(--accent)}
 .mi.out{border-top:1px solid var(--line);color:var(--bad)}
+#m-src .mh{padding:10px 16px 2px;font-size:12px;color:var(--muted)}
+#m-src .mi{display:flex;justify-content:space-between;gap:10px}
+#m-src .mi small{color:var(--muted)}
 #gb-wrap{display:grid;grid-template-columns:minmax(220px,300px) 1fr;gap:16px;margin-bottom:14px;align-items:start}
 #gb-wrap fieldset{margin:0;border:1px solid var(--line);padding:8px 12px 10px;border-radius:2px}
 #gb-wrap legend{font-size:12px;color:var(--muted);padding:0 4px}
@@ -301,8 +304,7 @@ dialog form{display:flex;flex-direction:column;max-height:90vh}
       </button>
       <div class="menu" id="menu" role="menu" hidden>
         <div class="menu-id"><b id="m-n">Checking sign-in…</b><span id="m-e"></span><small id="save-state"></small><small id="m-online"></small></div>
-        <button class="mi" role="menuitem" type="button" data-tab="rec">Records</button>
-        <button class="mi" role="menuitem" type="button" data-tab="dash">Dashboard</button>
+        <div id="m-src" role="group" aria-label="Data source"></div>
         <button class="mi out" role="menuitem" type="button" id="logout">Logout</button>
       </div>
     </div>
@@ -323,7 +325,7 @@ dialog form{display:flex;flex-direction:column;max-height:90vh}
   </section>
 
   <div id="app" hidden>
-  <div class="srcbar" role="group" aria-label="Data source"><span class="slbl">Data source</span><div class="seg-btns" id="src-btns"></div><span class="note" id="src-note"></span></div>
+  <div class="srcbar" role="group" aria-label="Pages"><div class="seg-btns" id="tab-btns"><button type="button" data-tab="dash" aria-pressed="true">Dashboard</button><button type="button" data-tab="rec" aria-pressed="false">Records</button></div><span class="note" id="src-note"></span></div>
 
   <section id="tab-dash" class="stack">
     <div class="tools"><h2 style="margin:0" id="dash-title">Dashboard</h2><button class="btn sec icon-btn" id="dash-filter-btn" type="button" aria-expanded="false" aria-controls="filters-panel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18l-7 8.5V19l-4 2v-8.5z"/></svg> Filters <span class="badge" id="dash-badge" hidden></span></button></div>
@@ -515,9 +517,9 @@ function allRecords(){ return [...store.values()]; }
 function srcRecords(){ return allRecords().filter(r => normSrc(r.src) === curSrc); }
 function renderSrcBar(){
   const n = {nse:0, iw:0}; allRecords().forEach(r => n[normSrc(r.src)]++);
-  $("src-btns").innerHTML = [["nse","NSE"],["iw","Investwell"]].map(([k, l]) =>
-    '<button type="button" data-src="' + k + '" aria-pressed="' + (curSrc === k) + '">' + l + ' <small>' + fmtInt(n[k]) + '</small></button>').join("");
-  $("src-note").textContent = "Showing " + srcName() + " records only. Imports and new records are saved to " + srcName() + ".";
+  $("m-src").innerHTML = '<div class="mh">Data source</div>' + [["nse","NSE"],["iw","Investwell"]].map(([k, l]) =>
+    '<button class="mi" role="menuitemradio" type="button" data-src="' + k + '" aria-checked="' + (curSrc === k) + '"' + (curSrc === k ? ' aria-current="page"' : "") + '><span>' + l + '</span><small>' + fmtInt(n[k]) + ' records</small></button>').join("");
+  $("src-note").textContent = "Data source: " + srcName() + " (change it from your account menu, top right)";
   $("dash-title").textContent = "Dashboard · " + srcName();
   $("rec-title").textContent = "Records · " + srcName();
   $("imp-title").textContent = "Import an Excel or CSV file into " + srcName();
@@ -530,8 +532,9 @@ function resetViewState(){
   $("d-field").innerHTML = CFG_S.dates.map(([k, l]) => '<option value="' + k + '">' + l + '</option>').join("");
   $("d-from").value = ""; $("d-to").value = ""; recQuery = ""; $("rec-q").value = ""; recPage = 0;
 }
-$("src-btns").addEventListener("click", e => {
-  const b = e.target.closest("[data-src]"); if (!b || b.dataset.src === curSrc) return;
+$("m-src").addEventListener("click", e => {
+  const b = e.target.closest("[data-src]"); if (!b) return;
+  closeMenu(); if (b.dataset.src === curSrc) return;
   curSrc = b.dataset.src; try{ localStorage.setItem("xsip_src", curSrc); }catch(err){}
   closeMs(); closeDashPanel(); closeRecPanel(); closeRules(); closeColMenu(); closeExpMenu();
   parsed = plan = null; $("imp-body").innerHTML = ""; $("file").value = "";
@@ -912,7 +915,7 @@ function refreshAll(){
 function showTab(t){
   tab = t;
   ["dash","rec"].forEach(x => $("tab-" + x).hidden = x !== t);
-  document.querySelectorAll(".mi[data-tab]").forEach(b => b.setAttribute("aria-current", b.dataset.tab === t ? "page" : "false"));
+  document.querySelectorAll("#tab-btns [data-tab]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.tab === t)));
   closeMenu(); window.scrollTo(0, 0);
 }
 function openMenu(){ $("menu").hidden = false; $("menu-btn").setAttribute("aria-expanded", "true"); }
@@ -920,7 +923,7 @@ function closeMenu(){ $("menu").hidden = true; $("menu-btn").setAttribute("aria-
 $("menu-btn").addEventListener("click", e => { e.stopPropagation(); $("menu").hidden ? openMenu() : closeMenu(); });
 document.addEventListener("click", e => { if (!e.target.closest("#acct")) closeMenu(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenu(); });
-document.querySelectorAll(".mi[data-tab]").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
+document.querySelectorAll("#tab-btns [data-tab]").forEach(b => b.addEventListener("click", () => showTab(b.dataset.tab)));
 $("logout").addEventListener("click", () => { closeMenu(); doSignOut(); });
 $("imp-toggle").addEventListener("click", () => {
   const a = $("imp-area"); a.hidden = !a.hidden; $("imp-toggle").setAttribute("aria-expanded", String(!a.hidden));
