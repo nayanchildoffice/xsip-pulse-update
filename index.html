@@ -364,13 +364,13 @@ dialog form{display:flex;flex-direction:column;max-height:90vh}
       <div class="count" style="margin:0 0 10px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><span id="rec-count"></span><span id="rule-legend"></span></div>
       <div id="imp-area" hidden>
     <div>
-      <h3>Import an Excel or CSV file</h3>
+      <h3 id="imp-title">Import an Excel or CSV file</h3>
       <label class="drop" id="drop" for="file">
         <input type="file" id="file" accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
         <b>Choose a file or drop it here</b>
         <span>Supported formats: .csv, .xls and .xlsx. The first row must contain the column names.</span>
       </label>
-      <p class="note" style="margin:10px 0 0">A record is matched by <b>XSIP Reg. Number</b> together with <b>Order Id</b> (or Order Date when the Order Id is blank). <button class="link" id="tpl" type="button">Download a blank template</button></p>
+      <p class="note" style="margin:10px 0 0"><span id="imp-match"></span> <button class="link" id="tpl" type="button">Download a blank template</button></p>
     </div>
     <div id="imp-body"></div>
       </div>
@@ -402,8 +402,8 @@ dialog form{display:flex;flex-direction:column;max-height:90vh}
 
 <script>
 "use strict";
-/* ---------- Column model ---------- */
-const COLS = [
+/* ---------- Column model (one per data source) ---------- */
+const NSE_COLS = [
   {k:"code",l:"Client Code"},
   {k:"name",l:"Client Name"},
   {k:"reg",l:"XSIP Reg. Number",a:["xsipregno","xsipregistrationnumber","xsipregnumber"]},
@@ -427,14 +427,56 @@ const COLS = [
   {k:"refundStatus",l:"Refund Status"},
   {k:"refundDate",l:"Refund Date"}
 ];
+const IW_COLS = [
+  {k:"applicant",l:"Applicant",a:["applicantname","investor","investorname","clientname"]},
+  {k:"rm",l:"Relationship Manager",a:["rm","rmname","relationshipmgr","relationshipmanagername","relmanager"]},
+  {k:"subBroker",l:"Sub Broker",a:["subbrokername","subbrokercode"]},
+  {k:"date",l:"Date",a:["transactiondate","txndate","trxndate"]},
+  {k:"scheme",l:"Scheme",a:["schemename"]},
+  {k:"folio",l:"Folio No",a:["folio","folionumber"]},
+  {k:"txnType",l:"Transaction Type",a:["txntype","trxntype","transactiontypes"]},
+  {k:"nav",l:"NAV"},
+  {k:"amt",l:"Amount",a:["amt"]},
+  {k:"units",l:"Units",a:["unit"]},
+  {k:"reason",l:"Reason",a:["remark","remarks","rejectionreason"]}
+];
+const lc = v => String(v == null ? "" : v).trim().toLowerCase();
+const SRC_CFG = {
+  nse: {
+    label:"NSE", cols:NSE_COLS, required:"reg", keyFields:["reg","orderId","orderDate"],
+    key: r => lc(r.reg) + "|" + (lc(r.orderId) || lc(r.orderDate)),
+    matchNote:'A record is matched by <b>XSIP Reg. Number</b> together with <b>Order Id</b> (or Order Date when the Order Id is blank).',
+    dates:[["orderDate","Order Date"],["regDate","Reg. Date"],["refundDate","Refund Date"]],
+    dashMain:["code","name","scheme"], num:{amt:2}, ruleCol:"person", client:"code",
+    dists:[["xstatus","XSIP Status"],["orderStatus","Order Status"],["fundStatus","Fund Status"],["refundStatus","Refund Status"]],
+    describe: r => "XSIP " + r.reg + (r.orderId ? " (order " + r.orderId + ")" : "") + " for " + (r.name || r.code || "this client")
+  },
+  iw: {
+    label:"Investwell", cols:IW_COLS, required:"applicant", keyFields:["applicant","folio","date","scheme","txnType","amt"],
+    key: r => ["applicant","folio","date","scheme","txnType","amt"].map(k => lc(r[k])).join("|"),
+    matchNote:'A record is matched by <b>Applicant</b>, <b>Folio No</b>, <b>Date</b>, <b>Scheme</b>, <b>Transaction Type</b> and <b>Amount</b> together.',
+    dates:[["date","Date"]],
+    dashMain:["applicant","rm","scheme"], num:{nav:4, amt:2, units:4}, ruleCol:"rm", client:"applicant",
+    dists:[["reason","Reason"],["txnType","Transaction Type"],["rm","Relationship Manager"],["subBroker","Sub Broker"]],
+    describe: r => (r.txnType || "transaction") + " of " + (r.amt || "-") + " in " + (r.scheme || "scheme") + " for " + (r.applicant || "this applicant") + (r.date ? " on " + r.date : "")
+  }
+};
+const SRC_LABEL = {nse:"NSE", iw:"Investwell"};
+const normSrc = v => /^i/i.test(String(v || "").trim()) ? "iw" : "nse";
+let curSrc = "nse";
+try{ if (localStorage.getItem("xsip_src") === "iw") curSrc = "iw"; }catch(e){}
 const norm = s => String(s == null ? "" : s).toLowerCase().replace(/[^a-z0-9]/g, "");
-const HEADER_MAP = {};
-COLS.forEach(c => { HEADER_MAP[norm(c.l)] = c.k; (c.a || []).forEach(a => HEADER_MAP[a] = c.k); });
-const KEYS = COLS.map(c => c.k);
-const LABEL = Object.fromEntries(COLS.map(c => [c.k, c.l]));
-const COLKEY = "xsip_hidden_cols";
-let hiddenCols = new Set();
-try{ const j = JSON.parse(localStorage.getItem(COLKEY) || "[]"); if (Array.isArray(j)) hiddenCols = new Set(j.filter(k => KEYS.includes(k))); }catch(e){}
+const headerMapFor = cols => { const m = {}; cols.forEach(c => { m[norm(c.l)] = c.k; (c.a || []).forEach(a => m[a] = c.k); }); return m; };
+const keysOf = src => SRC_CFG[normSrc(src)].cols.map(c => c.k);
+let COLS, KEYS, LABEL, HEADER_MAP, CFG_S, COLKEY, hiddenCols = new Set();
+function loadModel(){
+  CFG_S = SRC_CFG[curSrc]; COLS = CFG_S.cols; KEYS = COLS.map(c => c.k);
+  LABEL = Object.fromEntries(COLS.map(c => [c.k, c.l])); HEADER_MAP = headerMapFor(COLS);
+  COLKEY = curSrc === "nse" ? "xsip_hidden_cols" : "xsip_hidden_cols_" + curSrc;
+  hiddenCols = new Set();
+  try{ const j = JSON.parse(localStorage.getItem(COLKEY) || "[]"); if (Array.isArray(j)) hiddenCols = new Set(j.filter(k => KEYS.includes(k))); }catch(e){}
+}
+loadModel();
 function saveCols(){ try{ localStorage.setItem(COLKEY, JSON.stringify([...hiddenCols])); }catch(e){} }
 function visibleCols(){ const v = COLS.filter(c => !hiddenCols.has(c.k)); return v.length ? v : COLS; }
 
@@ -455,7 +497,7 @@ const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, ch => ({"&":"&am
 const fmtInt = n => new Intl.NumberFormat("en-IN").format(n);
 const pct = (n, t) => t ? (n * 100 / t) : 0;
 const fmtPct = v => (Math.round(v * 10) / 10).toFixed(1) + "%";
-function fmtAmt(v){ const n = parseFloat(String(v).replace(/,/g, "")); return isNaN(n) ? esc(v) : new Intl.NumberFormat("en-IN", {maximumFractionDigits:2}).format(n); }
+function fmtAmt(v, d){ const n = parseFloat(String(v).replace(/,/g, "")); return isNaN(n) ? esc(v) : new Intl.NumberFormat("en-IN", {maximumFractionDigits:d == null ? 2 : d}).format(n); }
 
 function toast(msg, isErr){
   const t = $("toast"); t.textContent = msg; t.className = isErr ? "err" : ""; t.hidden = false;
@@ -463,33 +505,37 @@ function toast(msg, isErr){
 }
 
 /* ---------- Records ---------- */
-/* Data source: every record belongs to NSE or Investwell. Records saved before this
-   feature have no source and are treated as NSE. NSE keys are unchanged so existing
-   documents keep their ids; Investwell keys get an "iw|" prefix so the same XSIP/order
-   can exist in both sources without overwriting each other. */
-const SRC_LABEL = {nse:"NSE", iw:"Investwell"};
-const normSrc = v => /^i/i.test(String(v || "").trim()) ? "iw" : "nse";
-let curSrc = "nse";
-try{ const s = localStorage.getItem("xsip_src"); if (["nse","iw","all"].includes(s)) curSrc = s; }catch(e){}
-const srcName = () => curSrc === "all" ? "NSE + Investwell" : SRC_LABEL[curSrc];
-const defSrc = () => curSrc === "all" ? "nse" : curSrc;
-function blankRec(){ const r = {}; KEYS.forEach(k => r[k] = ""); r.src = "nse"; return r; }
-function makeKey(r){ return (normSrc(r.src) === "iw" ? "iw|" : "") + (String(r.reg).trim() + "|" + (String(r.orderId).trim() || String(r.orderDate).trim())).toLowerCase(); }
+/* Data source: every record belongs to NSE or Investwell, each with its own columns.
+   Records saved before sources existed have no "src" and are treated as NSE. NSE keys are
+   unchanged so existing documents keep their ids; Investwell keys get an "iw|" prefix. */
+const srcName = () => SRC_LABEL[curSrc];
+function blankRec(src){ src = normSrc(src || curSrc); const r = {}; keysOf(src).forEach(k => r[k] = ""); r.src = src; return r; }
+function makeKey(r){ const s = normSrc(r.src); return (s === "iw" ? "iw|" : "") + SRC_CFG[s].key(r); }
 function allRecords(){ return [...store.values()]; }
-function srcRecords(){ const a = allRecords(); return curSrc === "all" ? a : a.filter(r => normSrc(r.src) === curSrc); }
+function srcRecords(){ return allRecords().filter(r => normSrc(r.src) === curSrc); }
 function renderSrcBar(){
-  const a = allRecords(), n = {nse:0, iw:0}; a.forEach(r => n[normSrc(r.src)]++);
-  $("src-btns").innerHTML = [["nse","NSE",n.nse],["iw","Investwell",n.iw],["all","All",a.length]].map(([k, l, c]) =>
-    '<button type="button" data-src="' + k + '" aria-pressed="' + (curSrc === k) + '">' + l + ' <small>' + fmtInt(c) + '</small></button>').join("");
-  $("src-note").textContent = curSrc === "all" ? "Showing both sources together. Imports and new records go to NSE unless you pick Investwell." : "Showing " + SRC_LABEL[curSrc] + " records only. Imports and new records are saved to " + SRC_LABEL[curSrc] + ".";
+  const n = {nse:0, iw:0}; allRecords().forEach(r => n[normSrc(r.src)]++);
+  $("src-btns").innerHTML = [["nse","NSE"],["iw","Investwell"]].map(([k, l]) =>
+    '<button type="button" data-src="' + k + '" aria-pressed="' + (curSrc === k) + '">' + l + ' <small>' + fmtInt(n[k]) + '</small></button>').join("");
+  $("src-note").textContent = "Showing " + srcName() + " records only. Imports and new records are saved to " + srcName() + ".";
   $("dash-title").textContent = "Dashboard · " + srcName();
   $("rec-title").textContent = "Records · " + srcName();
+  $("imp-title").textContent = "Import an Excel or CSV file into " + srcName();
+  $("imp-match").innerHTML = CFG_S.matchNote;
+}
+function resetViewState(){
+  [filters, moreFilters, recFilters, dashDraft.f, dashDraft.m, recDraft.f].forEach(o => Object.keys(o).forEach(k => delete o[k]));
+  const f0 = CFG_S.dates[0][0];
+  [dash, recDate, dashDraft.d, recDraft.d].forEach(d => { d.field = f0; d.from = ""; d.to = ""; });
+  $("d-field").innerHTML = CFG_S.dates.map(([k, l]) => '<option value="' + k + '">' + l + '</option>').join("");
+  $("d-from").value = ""; $("d-to").value = ""; recQuery = ""; $("rec-q").value = ""; recPage = 0;
 }
 $("src-btns").addEventListener("click", e => {
   const b = e.target.closest("[data-src]"); if (!b || b.dataset.src === curSrc) return;
   curSrc = b.dataset.src; try{ localStorage.setItem("xsip_src", curSrc); }catch(err){}
-  recPage = 0; closeMs(); refreshAll();
-  if (parsed && plan && curSrc !== "all"){ opts.src = curSrc; buildPlan(); renderImport(); }
+  closeMs(); closeDashPanel(); closeRecPanel(); closeRules(); closeColMenu(); closeExpMenu();
+  parsed = plan = null; $("imp-body").innerHTML = ""; $("file").value = "";
+  loadModel(); loadRules(); resetViewState(); renderDashMain(); updateColBadge(); refreshAll();
 });
 
 function classifyPur(v){
@@ -515,7 +561,7 @@ function applyFilters(rows){
 /* ---------- Firebase: sign-in, live data, presence ---------- */
 const CFG = window.FIREBASE_CONFIG || {};
 const cfgOk = !!(CFG.apiKey && CFG.projectId && !/PASTE|YOUR_/i.test(CFG.apiKey));
-const pickRec = rec => { const o = {}; KEYS.forEach(k => o[k] = String(rec[k] == null ? "" : rec[k])); o.src = normSrc(rec.src); return o; };
+const pickRec = rec => { const o = {}, s = normSrc(rec.src); keysOf(s).forEach(k => o[k] = String(rec[k] == null ? "" : rec[k])); o.src = s; return o; };
 const docIdFor = key => "r" + Array.from(new TextEncoder().encode(key)).map(b => b.toString(16).padStart(2, "0")).join("");
 function setSaveState(t){ const el = $("save-state"); if (el) el.textContent = t; }
 
@@ -566,9 +612,8 @@ function applySnapshot(snap){
       const k = idToKey.get(id); if (k !== undefined) store.delete(k);
       idToKey.delete(id); remote.delete(id);
     }else{
-      const data = d.data(), rec = blankRec();
-      KEYS.forEach(k => rec[k] = data[k] == null ? "" : String(data[k]));
-      rec.src = normSrc(data.src);
+      const data = d.data(), rec = blankRec(data.src);
+      keysOf(rec.src).forEach(k => rec[k] = data[k] == null ? "" : String(data[k]));
       const key = makeKey(rec);
       idToKey.set(id, key); store.set(key, rec); remote.set(id, JSON.stringify(pickRec(rec)));
       if (loaded && !d.metadata.hasPendingWrites){ n++; if (data.updatedBy && cu && data.updatedBy !== cu.email) by.add(data.updatedBy); }
@@ -582,7 +627,7 @@ function applySnapshot(snap){
 
 function restoreFromRemote(){
   store.clear();
-  remote.forEach(j => { const rec = Object.assign(blankRec(), JSON.parse(j)); store.set(makeKey(rec), rec); });
+  remote.forEach(j => { const o = JSON.parse(j), rec = Object.assign(blankRec(o.src), o); store.set(makeKey(rec), rec); });
   refreshAll();
 }
 
@@ -645,7 +690,8 @@ async function startSession(user){
   let entered = false;
   const unAccess = fs.collection("config").doc("access").onSnapshot(snap => {
     const d = snap.exists ? snap.data() : {};
-    const ed = (d.editors || []).map(x => String(x).toLowerCase()), vi = (d.viewers || []).map(x => String(x).toLowerCase());
+    const toList = v => (Array.isArray(v) ? v : String(v == null ? "" : v).split(/[,;\s]+/)).map(x => String(x).trim().toLowerCase()).filter(Boolean);
+    const ed = toList(d.editors), vi = toList(d.viewers);
     const isEd = ed.includes(me), isVi = true;
     if (!isVi){ denied(user); return; }
     canWrite = isEd;
@@ -682,10 +728,11 @@ async function init(){
 function uniq(rows, k){ return [...new Set(rows.map(r => String(r[k]).trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, {numeric:true})); }
 
 function renderOutcome(rows){
+  if (curSrc === "iw") return renderIwOutcome(rows);
   const t = rows.length;
   const c = {done:0, notdone:0, pending:0};
   rows.forEach(r => c[classifyPur(r.pur)]++);
-  const clients = new Set(rows.map(r => r.code)).size, schemes = new Set(rows.map(r => r.scheme)).size;
+  const clients = new Set(rows.map(r => r[CFG_S.client])).size, schemes = new Set(rows.map(r => r.scheme)).size;
   const p = {done:pct(c.done, t), notdone:pct(c.notdone, t), pending:pct(c.pending, t)};
   $("outcome").innerHTML =
     '<div class="outcome-head"><h2 style="margin:0">Purchase outcome (pur done or not)</h2>' +
@@ -701,6 +748,15 @@ function renderOutcome(rows){
       : '<div class="empty">No ' + esc(srcName()) + ' records yet. Go to Records and use Import file to upload an Excel or CSV file.</div>');
 }
 
+function renderIwOutcome(rows){
+  const t = rows.length, sum = k => rows.reduce((a, r) => { const n = parseFloat(String(r[k]).replace(/,/g, "")); return a + (isNaN(n) ? 0 : n); }, 0);
+  const apps = new Set(rows.map(r => lc(r.applicant)).filter(Boolean)).size, schemes = new Set(rows.map(r => lc(r.scheme)).filter(Boolean)).size;
+  const tile = (v, l) => '<div><strong>' + v + '</strong> <span class="s">' + l + '</span></div>';
+  $("outcome").innerHTML = '<div class="outcome-head"><h2 style="margin:0">Investwell rejections</h2></div>' +
+    (t ? '<div class="legend">' + tile(fmtInt(t), "records") + tile("₹" + new Intl.NumberFormat("en-IN", {maximumFractionDigits:0}).format(sum("amt")), "total amount") +
+      tile(fmtInt(apps), "applicants") + tile(fmtInt(schemes), "schemes") + '</div>'
+      : '<div class="empty">No Investwell records yet. Go to Records and use Import file to upload your Investwell file.</div>');
+}
 function distribution(rows, k){
   const m = new Map();
   rows.forEach(r => { const v = String(r[k]).trim() || "(blank)"; m.set(v, (m.get(v) || 0) + 1); });
@@ -708,7 +764,7 @@ function distribution(rows, k){
 }
 function renderDists(rows){
   const t = rows.length;
-  const defs = [["xstatus","XSIP Status"],["orderStatus","Order Status"],["fundStatus","Fund Status"],["refundStatus","Refund Status"]];
+  const defs = CFG_S.dists;
   $("dists").innerHTML = defs.map(([k, title]) => {
     if (!t) return '<div class="panel dist"><h3>' + esc(title) + '</h3><div class="empty">No data</div></div>';
     let items = distribution(rows, k).map(([v, n]) => ({v, n, label: (v === "(blank)" && (k === "fundStatus" || k === "refundStatus")) ? "None (blank)" : v}));
@@ -738,12 +794,12 @@ function renderDashboard(){
 
 /* ---------- Rendering: records ---------- */
 function cellHTML(c, r){
-  const v = r[c.k];
-  return c.k === "amt" ? '<td class="num">' + fmtAmt(v) + "</td>" : "<td>" + esc(v) + "</td>";
+  const v = r[c.k], d = CFG_S.num[c.k];
+  return d != null ? '<td class="num">' + fmtAmt(v, d) + "</td>" : "<td>" + esc(v) + "</td>";
 }
 function renderRecords(){
   const q = recQuery.trim().toLowerCase();
-  const base = srcRecords(), showSrc = curSrc === "all";
+  const base = srcRecords();
   let rows = base.map(r => ({r, key:makeKey(r)}));
   if (q) rows = rows.filter(x => KEYS.some(k => String(x.r[k]).toLowerCase().includes(q)));
   rows = rows.filter(x => recMatch(x.r));
@@ -754,10 +810,9 @@ function renderRecords(){
   const pages = Math.max(1, Math.ceil(rows.length / PAGE));
   if (recPage >= pages) recPage = pages - 1;
   const slice = rows.slice(recPage * PAGE, (recPage + 1) * PAGE);
-  const head = (canWrite ? "<th>Actions</th>" : "") + (showSrc ? "<th>Source</th>" : "") + visibleCols().map(c => "<th>" + esc(c.l) + "</th>").join("");
+  const head = (canWrite ? "<th>Actions</th>" : "") + visibleCols().map(c => "<th>" + esc(c.l) + "</th>").join("");
   const body = slice.map(x =>
     "<tr" + rowAttr(x.r) + ">" + (canWrite ? '<td><button class="link" data-edit="' + esc(x.key) + '" type="button">Edit</button><button class="link del" data-del="' + esc(x.key) + '" type="button">Delete</button></td>' : "") +
-    (showSrc ? '<td><span class="src-tag ' + normSrc(x.r.src) + '">' + SRC_LABEL[normSrc(x.r.src)] + '</span></td>' : "") +
     visibleCols().map(c => cellHTML(c, x.r)).join("") + "</tr>").join("");
   $("rec-wrap").innerHTML = "<table><thead><tr>" + head + "</tr></thead><tbody>" + (body || '<tr><td colspan="' + (visibleCols().length + 2) + '" class="empty">No records found.</td></tr>') + "</tbody></table>";
   $("rec-pager").innerHTML = pagerHTML(rows.length, recPage, PAGE);
@@ -832,16 +887,16 @@ function colFiltersHTML(cols, st, mode, pre){
     return '<div class="field ms" data-k="' + c.k + '" data-scope="' + scope + '"><label for="' + id + '">' + esc(c.l) + '</label><button type="button" class="ms-btn' + (arr.length ? " on" : "") + '" id="' + id + '" aria-haspopup="true" aria-expanded="false"><span class="ms-txt">' + esc(msLabel(c.k, arr)) + '</span><span aria-hidden="true">▾</span></button><div class="ms-pop" hidden></div></div>';
   }).join("");
 }
-function renderDashMain(){ $("dash-main").innerHTML = colFiltersHTML(COLS.filter(c => ["code","name","scheme"].includes(c.k)), dashDraft.f, null, "df"); }
+function renderDashMain(){ $("dash-main").innerHTML = colFiltersHTML(COLS.filter(c => CFG_S.dashMain.includes(c.k)), dashDraft.f, null, "df"); }
 function renderRecFilters(){
   $("rec-filters").innerHTML = '<div class="rf-head"><h3 style="margin:0">Filters</h3><div class="rf-right"><button class="btn sec" type="button" id="rf-clear">Clear filters</button><button class="btn sec" type="button" data-fa="close">Close</button><button class="btn" type="button" data-fa="apply">Apply filters</button></div></div>' + '<div class="field"><label for="rd-field">Date column</label><select id="rd-field" data-rd="field">' +
-    [["orderDate","Order Date"],["regDate","Reg. Date"],["refundDate","Refund Date"]].map(([k, l]) => '<option value="' + k + '"' + (recDraft.d.field === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select></div>' +
+    CFG_S.dates.map(([k, l]) => '<option value="' + k + '"' + (recDraft.d.field === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select></div>' +
     '<div class="field"><label for="rd-from">Date from</label><input type="date" id="rd-from" data-rd="from" value="' + esc(recDraft.d.from) + '"></div>' +
     '<div class="field"><label for="rd-to">Date to</label><input type="date" id="rd-to" data-rd="to" value="' + esc(recDraft.d.to) + '"></div>' +
     colFiltersHTML(COLS, recDraft.f, recMode, "rf");
 }
 function renderMoreFilters(){
-  $("more-filters").innerHTML = colFiltersHTML(COLS.filter(c => !["code","name","scheme"].includes(c.k)), dashDraft.m, moreMode, "mf");
+  $("more-filters").innerHTML = colFiltersHTML(COLS.filter(c => !CFG_S.dashMain.includes(c.k)), dashDraft.m, moreMode, "mf");
 }
 function refreshAll(){
   if (!$("rec-filters").hidden && !$("rec-filters").contains(document.activeElement)) renderRecFilters();
@@ -890,20 +945,20 @@ async function saveFile(filename, data){
   a.href = URL.createObjectURL(blob); a.download = filename; document.body.appendChild(a); a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
-$("tpl").addEventListener("click", () => saveFile("xsip-template.csv", toCSV(COLS.map(c => c.l), [])));
+$("tpl").addEventListener("click", () => saveFile("xsip-" + curSrc + "-template.csv", toCSV(COLS.map(c => c.l), [])));
 
 /* ---------- Add / edit / delete ---------- */
 let editingKey = null;
 let matchKey = null;
-function formRec(){ const rec = blankRec(); COLS.forEach(c => rec[c.k] = $("ff-" + c.k).value.trim()); rec.src = normSrc($("ff-src").value); return rec; }
+function formRec(){ const rec = blankRec(curSrc); COLS.forEach(c => rec[c.k] = $("ff-" + c.k).value.trim()); return rec; }
 function refreshFormMode(){
-  const rec = formRec(), key = rec.reg ? makeKey(rec) : null;
+  const rec = formRec(), key = rec[CFG_S.required] ? makeKey(rec) : null;
   let update = !!editingKey, note = "";
   if (!editingKey){
     const ex = key && store.get(key);
     if (ex){
       update = true;
-      note = "A " + SRC_LABEL[normSrc(rec.src)] + " record with this XSIP Reg. Number and Order Id already exists. Saving will update it.";
+      note = "A matching " + srcName() + " record already exists. Saving will update it.";
       if (matchKey !== key){
         matchKey = key;
         COLS.forEach(c => { const el = $("ff-" + c.k); if (!el.value.trim() && ex[c.k]) el.value = ex[c.k]; });
@@ -918,24 +973,19 @@ function openForm(key){
   editingKey = key; matchKey = null;
   const rec = key ? store.get(key) : blankRec();
   $("dlg-err").textContent = "";
-  const fsrc = key ? normSrc(rec.src) : defSrc();
-  $("dlg-fields").innerHTML = '<div class="field"><label for="ff-src">Source</label><select id="ff-src">' +
-    [["nse","NSE"],["iw","Investwell"]].map(([k, l]) => '<option value="' + k + '"' + (fsrc === k ? " selected" : "") + '>' + l + '</option>').join("") + '</select></div>' +
-    COLS.map(c => '<div class="field"><label for="ff-' + c.k + '">' + esc(c.l) + (c.k === "reg" ? " (required)" : "") + '</label><input id="ff-' + c.k + '" value="' + esc(rec[c.k]) + '"></div>').join("");
+  $("dlg-fields").innerHTML = COLS.map(c => '<div class="field"><label for="ff-' + c.k + '">' + esc(c.l) + (c.k === CFG_S.required ? " (required)" : "") + '</label><input id="ff-' + c.k + '" value="' + esc(rec[c.k]) + '"></div>').join("");
   refreshFormMode();
   $("dlg").showModal();
 }
-$("dlg-fields").addEventListener("input", e => { if (["ff-reg","ff-orderId","ff-orderDate"].includes(e.target.id)) refreshFormMode(); });
-$("dlg-fields").addEventListener("change", e => { if (e.target.id === "ff-src") refreshFormMode(); });
+$("dlg-fields").addEventListener("input", e => { if (CFG_S.keyFields.map(k => "ff-" + k).includes(e.target.id)) refreshFormMode(); });
 $("add-rec").addEventListener("click", () => openForm(null));
 $("dlg-cancel").addEventListener("click", () => $("dlg").close());
 $("dlg-form").addEventListener("submit", async e => {
   e.preventDefault();
   const rec = formRec();
-  if (!rec.reg){ $("dlg-err").textContent = "XSIP Reg. Number is required."; return; }
+  if (!rec[CFG_S.required]){ $("dlg-err").textContent = LABEL[CFG_S.required] + " is required."; return; }
   const key = makeKey(rec), ex = store.get(key), existed = !!ex && key !== editingKey;
   if (existed && !editingKey) KEYS.forEach(k => { if (!rec[k]) rec[k] = ex[k]; });
-  if (normSrc(rec.src) !== curSrc && curSrc !== "all"){ const nm = SRC_LABEL[normSrc(rec.src)]; setTimeout(() => toast("Saved to " + nm + ". Switch to " + nm + " or All to see it."), 3600); }
   if (editingKey && editingKey !== key) store.delete(editingKey);
   store.set(key, rec);
   $("dlg").close(); refreshAll();
@@ -946,7 +996,7 @@ let delKey = null;
 $("rec-wrap").addEventListener("click", e => {
   const ed = e.target.dataset.edit, dl = e.target.dataset.del;
   if (ed) openForm(ed);
-  if (dl){ delKey = dl; const r = store.get(dl); $("cfm-text").textContent = "Delete " + SRC_LABEL[normSrc(r.src)] + " XSIP " + r.reg + (r.orderId ? " (order " + r.orderId + ")" : "") + " for " + (r.name || r.code || "this client") + "? This cannot be undone."; $("cfm").showModal(); }
+  if (dl){ delKey = dl; const r = store.get(dl); $("cfm-text").textContent = "Delete " + srcName() + " " + CFG_S.describe(r) + "? This cannot be undone."; $("cfm").showModal(); }
 });
 $("cfm-no").addEventListener("click", () => $("cfm").close());
 $("cfm-yes").addEventListener("click", async () => {
@@ -981,15 +1031,17 @@ function handleFile(file){
       grid[hi].forEach((h, i) => { const k = HEADER_MAP[norm(h)]; if (k && !(k in map)) map[k] = i; });
       const found = Object.keys(map), missing = COLS.filter(c => !(c.k in map)).map(c => c.l);
       const unknown = grid[hi].map(h => String(h).trim()).filter(h => h && !HEADER_MAP[norm(h)]);
-      if (!("reg" in map)) throw new Error("The column “XSIP Reg. Number” was not found in the first row, so records cannot be matched.");
+      const other = curSrc === "nse" ? "iw" : "nse", om = headerMapFor(SRC_CFG[other].cols);
+      const otherHits = new Set(grid[hi].map(h => om[norm(h)]).filter(Boolean)).size;
+      if (!(CFG_S.required in map)) throw new Error("The column “" + LABEL[CFG_S.required] + "” was not found in the first row." + (otherHits > found.length ? " This looks like " + (other === "iw" ? "an " : "a ") + SRC_LABEL[other] + " file. Click the " + SRC_LABEL[other] + " button at the top, then import it again." : ""));
       const rows = [];
       for (let i = hi + 1; i < grid.length; i++){
         const g = grid[i]; if (!g.some(c => String(c).trim() !== "")) continue;
-        const rec = blankRec(); found.forEach(k => rec[k] = cellToStr(g[map[k]]));
+        const rec = blankRec(curSrc); found.forEach(k => rec[k] = cellToStr(g[map[k]]));
         rows.push(rec);
       }
       parsed = {name:file.name, sheet:wb.SheetNames[0], rows, found, missing, unknown};
-      plan = null; opts.mode = "update"; opts.keepBlank = true; opts.filter = "all"; opts.src = defSrc();
+      plan = null; opts.mode = "update"; opts.keepBlank = true; opts.filter = "all";
       buildPlan(); renderImport();
     }catch(err){
       parsed = null; plan = null;
@@ -998,13 +1050,12 @@ function handleFile(file){
   };
   rd.readAsArrayBuffer(file);
 }
-const opts = {mode:"update", keepBlank:true, filter:"all", src:"nse"};
+const opts = {mode:"update", keepBlank:true, filter:"all"};
 function buildPlan(){
-  parsed.rows.forEach(r => r.src = opts.src);
-  const lastIdx = new Map();
-  parsed.rows.forEach((r, i) => { if (r.reg) lastIdx.set(makeKey(r), i); });
+  const rq = CFG_S.required, lastIdx = new Map();
+  parsed.rows.forEach((r, i) => { if (r[rq]) lastIdx.set(makeKey(r), i); });
   plan = parsed.rows.map((rec, i) => {
-    if (!rec.reg) return {rec, status:"invalid", note:"Missing XSIP Reg. Number"};
+    if (!rec[rq]) return {rec, status:"invalid", note:"Missing " + LABEL[rq]};
     const key = makeKey(rec);
     if (lastIdx.get(key) !== i) return {rec, key, status:"dup", note:"Repeated later in the file"};
     const ex = store.get(key);
@@ -1033,10 +1084,7 @@ function renderImport(){
     (parsed.missing.length ? '<div class="note" style="margin-top:6px">Columns not in the file (left blank): ' + esc(parsed.missing.join(", ")) + '</div>' : '') +
     (parsed.unknown.length ? '<div class="note" style="margin-top:6px">Ignored columns: ' + esc(parsed.unknown.join(", ")) + '</div>' : '') +
     '<div class="chips">' + Object.keys(cnt).filter(k => cnt[k]).map(k => '<span class="chip"><b>' + fmtInt(cnt[k]) + '</b> ' + STAT[k].toLowerCase() + '</span>').join("") + '</div>' +
-    '<div class="opts" style="border:1px solid var(--accent);padding:10px 12px;border-radius:2px"><b>Save these records to</b>' +
-      '<div style="display:flex;gap:24px;flex-wrap:wrap">' +
-      [["nse","NSE"],["iw","Investwell"]].map(([k, l]) => '<label><input type="radio" name="isrc" value="' + k + '"' + (opts.src === k ? " checked" : "") + '><span><b>' + l + '</b></span></label>').join("") +
-      '</div><span class="note">Records are matched only against existing ' + SRC_LABEL[opts.src] + ' records.</span></div>' +
+    '<div class="note" style="margin-top:8px">Saving to <b>' + srcName() + '</b>. To import into the other source, cancel, click its button at the top and import again.</div>' +
     '<div class="opts">' +
       '<label><input type="radio" name="mode" value="update"' + (opts.mode === "update" ? " checked" : "") + '><span><b>Add new records and update existing ones</b><br><span class="note">Records already in the data are changed to match the file.</span></span></label>' +
       '<label><input type="radio" name="mode" value="add"' + (opts.mode === "add" ? " checked" : "") + '><span><b>Add new records only</b><br><span class="note">Records already in the data are left as they are.</span></span></label>' +
@@ -1049,7 +1097,6 @@ function renderImport(){
 }
 $("imp-body").addEventListener("change", e => {
   if (e.target.name === "mode"){ opts.mode = e.target.value; buildPlan(); renderImport(); }
-  if (e.target.name === "isrc"){ opts.src = normSrc(e.target.value); buildPlan(); renderImport(); }
   if (e.target.id === "o-keep"){ opts.keepBlank = e.target.checked; buildPlan(); renderImport(); }
   if (e.target.id === "o-filter"){ opts.filter = e.target.value; renderImport(); }
 });
@@ -1062,7 +1109,7 @@ $("imp-body").addEventListener("click", async e => {
       if (p.status === "new"){ store.set(p.key, p.rec); added++; }
       else if (p.status === "update"){ store.set(p.key, p.rec); updated++; }
     });
-    const skipped = plan.length - added - updated, name = parsed.name + " → " + SRC_LABEL[opts.src];
+    const skipped = plan.length - added - updated, name = parsed.name + " → " + srcName();
     const ok = await persist();
     parsed = plan = null; $("file").value = "";
     refreshAll();
@@ -1141,12 +1188,12 @@ $("exp-rec").addEventListener("click", e => {
 $("exp-menu").addEventListener("click", e => {
   const b = e.target.closest("[data-exp]"); if (!b) return;
   if (b.dataset.exp === "raw"){
-    saveFile("xsip-" + curSrc + "-records-raw.csv", toCSV(["Source"].concat(COLS.map(c => c.l)), srcRecords().map(r => [SRC_LABEL[normSrc(r.src)]].concat(KEYS.map(k => r[k])))));
+    saveFile("xsip-" + curSrc + "-records-raw.csv", toCSV(COLS.map(c => c.l), srcRecords().map(r => KEYS.map(k => r[k]))));
   }else{
     const rows = filteredRecs();
     if (!rows.length){ toast("No records match the current filters.", true); return; }
     const vc = visibleCols();
-    saveFile("xsip-" + curSrc + "-records-filtered.csv", toCSV(["Source"].concat(vc.map(c => c.l)), rows.map(r => [SRC_LABEL[normSrc(r.src)]].concat(vc.map(c => r[c.k])))));
+    saveFile("xsip-" + curSrc + "-records-filtered.csv", toCSV(vc.map(c => c.l), rows.map(r => vc.map(c => r[c.k]))));
   }
   closeExpMenu();
 });
@@ -1261,12 +1308,17 @@ $("rec-filters").addEventListener("click", e => {
 const RC_COLORS = [["Green","#1E7B4F"],["Blue","#1F5FA8"],["Red","#B3392F"],["Orange","#D9622B"],["Amber","#B7791F"],["Yellow","#C9A400"],["Lime","#6B8E23"],["Teal","#0F7C80"],["Indigo","#3F51B5"],["Purple","#6B4FA0"],["Pink","#B0457C"],["Brown","#8A5A2B"],["Slate","#5A6B80"],["Black","#222B36"]];
 const colorName = c => { const f = RC_COLORS.find(x => x[1].toLowerCase() === String(c).toLowerCase()); return f ? f[0] : c; };
 let colorRules = [], ruleDraft = [];
-try{
-  const j = JSON.parse(localStorage.getItem("xsip_color_rules") || "[]");
-  if (Array.isArray(j)) colorRules = j.filter(r => r && KEYS.includes(r.col) && Array.isArray(r.vals) && /^#[0-9a-f]{6}$/i.test(r.color || "")).map(r => ({col:r.col, vals:r.vals.map(String), color:r.color}));
-}catch(e){}
-function saveRules(){ try{ localStorage.setItem("xsip_color_rules", JSON.stringify(colorRules)); }catch(e){} }
-const newRule = i => ({col:"person", vals:[], color:RC_COLORS[i % RC_COLORS.length][1]});
+const rulesKey = () => curSrc === "nse" ? "xsip_color_rules" : "xsip_color_rules_" + curSrc;
+function loadRules(){
+  colorRules = [];
+  try{
+    const j = JSON.parse(localStorage.getItem(rulesKey()) || "[]");
+    if (Array.isArray(j)) colorRules = j.filter(r => r && KEYS.includes(r.col) && Array.isArray(r.vals) && /^#[0-9a-f]{6}$/i.test(r.color || "")).map(r => ({col:r.col, vals:r.vals.map(String), color:r.color}));
+  }catch(e){}
+}
+loadRules();
+function saveRules(){ try{ localStorage.setItem(rulesKey(), JSON.stringify(colorRules)); }catch(e){} }
+const newRule = i => ({col:CFG_S.ruleCol, vals:[], color:RC_COLORS[i % RC_COLORS.length][1]});
 function ruleRowHTML(ru, i){
   return '<div class="rule" data-i="' + i + '">' +
     '<div class="field"><label for="rl-col-' + i + '">Column</label><select id="rl-col-' + i + '" data-rl="col">' + COLS.map(c => '<option value="' + c.k + '"' + (c.k === ru.col ? " selected" : "") + '>' + esc(c.l) + '</option>').join("") + '</select></div>' +
@@ -1276,7 +1328,7 @@ function ruleRowHTML(ru, i){
 }
 function renderRules(){
   $("rules-panel").innerHTML = '<div class="rp-head"><h3 style="margin:0">Color rules</h3><div class="rp-actions"><button class="btn sec" type="button" data-rp="add">Add rule</button><button class="btn sec" type="button" data-rp="clear">Clear colors</button><button class="btn sec" type="button" data-rp="close">Close</button><button class="btn" type="button" data-rp="apply">Apply colors</button></div></div>' +
-    '<div class="note">Pick a column, choose one or more of its values, then pick a color. Matching rows are colored. If a row matches more than one rule, the first rule wins. Example: persan name = Naik in green, persan name = Neha in blue.</div>' +
+    '<div class="note">Pick a column, choose one or more of its values, then pick a color. Matching rows are colored. If a row matches more than one rule, the first rule wins. Example: ' + esc(LABEL[CFG_S.ruleCol]) + ' = one value in green, another value in blue.</div>' +
     ruleDraft.map(ruleRowHTML).join("");
 }
 function openRules(){
@@ -1377,6 +1429,7 @@ document.addEventListener("click", e => {
 });
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeRv(); });
 
+resetViewState();
 renderDashMain();
 showTab("dash");
 init();
